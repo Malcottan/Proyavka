@@ -1,0 +1,22 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "{5F4652EC-4198-29F0-594E-DC8582A0A1CE}",
+	"Category": "",
+	"Description": "",
+	"Modules": [
+		{
+			"Name": "Proyavka",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "ModelingToolsEditorMode",
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
+		}
+	]
+}
