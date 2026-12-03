@@ -1,4 +1,5 @@
 #include "InvestigatorCharacter.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -10,31 +11,41 @@ AInvestigatorCharacter::AInvestigatorCharacter()
 {
 	PrimaryActorTick.bCanEverTick = true;
 
-	// Камера от первого лица
-	FirstPersonCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FirstPersonCamera"));
-	FirstPersonCamera->SetupAttachment(GetCapsuleComponent());
-	FirstPersonCamera->SetRelativeLocation(FVector(0.0f, 0.0f, 64.0f));
-	FirstPersonCamera->bUsePawnControlRotation = true;
+	bUseControllerRotationPitch = false;
+	bUseControllerRotationYaw = false;
+	bUseControllerRotationRoll = false;
 
-	// Фонарь (белый свет по умолчанию)
+	GetCharacterMovement()->bOrientRotationToMovement = true;
+	GetCharacterMovement()->RotationRate = FRotator(0.0f, 540.0f, 0.0f);
+	GetCharacterMovement()->MaxWalkSpeed = 250.0f;
+	GetCharacterMovement()->GetNavAgentPropertiesRef().bCanCrouch = true;
+
+	// Штатив камеры за спиной со смещением вправо через плечо
+	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
+	CameraBoom->SetupAttachment(GetCapsuleComponent());
+	CameraBoom->TargetArmLength = 220.0f;
+	CameraBoom->SocketOffset = FVector(0.0f, 45.0f, 65.0f);
+	CameraBoom->bUsePawnControlRotation = true;
+
+	// Камера крепится к концу штатива
+	FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
+	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
+	FollowCamera->bUsePawnControlRotation = false;
+
+	// Фонарь крепится спереди на уровне груди/правой руки
 	Flashlight = CreateDefaultSubobject<USpotLightComponent>(TEXT("Flashlight"));
-	Flashlight->SetupAttachment(FirstPersonCamera);
-	Flashlight->SetRelativeLocation(FVector(15.0f, 12.0f, -10.0f));
+	Flashlight->SetupAttachment(GetCapsuleComponent());
+	Flashlight->SetRelativeLocation(FVector(30.0f, 18.0f, 20.0f));
 	Flashlight->SetIntensity(3000.0f);
 	Flashlight->SetOuterConeAngle(38.0f);
 	Flashlight->SetInnerConeAngle(20.0f);
 	Flashlight->SetLightColor(FLinearColor(1.0f, 0.96f, 0.9f));
-
-	// Базовая скорость шага и разрешение приседать
-	GetCharacterMovement()->MaxWalkSpeed = 250.0f;
-	GetCharacterMovement()->GetNavAgentPropertiesRef().bCanCrouch = true;
 }
 
 void AInvestigatorCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// Подключаем IMC_Default к контроллеру игрока
 	if (APlayerController* PlayerController = Cast<APlayerController>(Controller))
 	{
 		if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PlayerController->GetLocalPlayer()))
@@ -44,6 +55,37 @@ void AInvestigatorCharacter::BeginPlay()
 				Subsystem->AddMappingContext(DefaultMappingContext, 0);
 			}
 		}
+	}
+}
+
+void AInvestigatorCharacter::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+
+	// 1. Поворот фонаря за камерой по вертикали и горизонтали
+	if (Flashlight && Controller)
+	{
+		FRotator ControlRot = Controller->GetControlRotation();
+		FRotator DeltaRot = (ControlRot - GetActorRotation()).GetNormalized();
+
+		float ClampedPitch = FMath::Clamp(DeltaRot.Pitch, -65.0f, 65.0f);
+		// При прицеливании корпус уже повёрнут за камерой, без прицела даём вращать фонарь на +-85 градусов
+		float ClampedYaw = bIsAiming ? -2.5f : FMath::Clamp(DeltaRot.Yaw, -85.0f, 85.0f);
+
+		FRotator TargetLightRot(ClampedPitch, ClampedYaw, 0.0f);
+		Flashlight->SetRelativeRotation(FMath::RInterpTo(Flashlight->GetRelativeRotation(), TargetLightRot, DeltaTime, 18.0f));
+	}
+
+	// 2. Плавное приближение камеры через плечо при зажатии ПКМ
+	if (CameraBoom && FollowCamera)
+	{
+		float TargetArm = bIsAiming ? 115.0f : 220.0f;
+		FVector TargetOffset = bIsAiming ? FVector(0.0f, 52.0f, 68.0f) : FVector(0.0f, 45.0f, 65.0f);
+		float TargetFOV = bIsAiming ? 72.0f : 90.0f;
+
+		CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, TargetArm, DeltaTime, 10.0f);
+		CameraBoom->SocketOffset = FMath::VInterpTo(CameraBoom->SocketOffset, TargetOffset, DeltaTime, 10.0f);
+		FollowCamera->SetFieldOfView(FMath::FInterpTo(FollowCamera->FieldOfView, TargetFOV, DeltaTime, 10.0f));
 	}
 }
 
@@ -71,6 +113,12 @@ void AInvestigatorCharacter::SetupPlayerInputComponent(UInputComponent* PlayerIn
 			EnhancedInput->BindAction(CrouchAction, ETriggerEvent::Completed, this, &AInvestigatorCharacter::StopCrouch);
 		}
 
+		if (AimAction)
+		{
+			EnhancedInput->BindAction(AimAction, ETriggerEvent::Started, this, &AInvestigatorCharacter::StartAim);
+			EnhancedInput->BindAction(AimAction, ETriggerEvent::Completed, this, &AInvestigatorCharacter::StopAim);
+		}
+
 		if (ToggleLampAction)
 			EnhancedInput->BindAction(ToggleLampAction, ETriggerEvent::Started, this, &AInvestigatorCharacter::ToggleLamp);
 
@@ -87,8 +135,14 @@ void AInvestigatorCharacter::Move(const FInputActionValue& Value)
 	FVector2D MovementVector = Value.Get<FVector2D>();
 	if (Controller != nullptr)
 	{
-		AddMovementInput(GetActorForwardVector(), MovementVector.Y);
-		AddMovementInput(GetActorRightVector(), MovementVector.X);
+		const FRotator Rotation = Controller->GetControlRotation();
+		const FRotator YawRotation(0.0f, Rotation.Yaw, 0.0f);
+
+		const FVector ForwardDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
+		const FVector RightDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
+
+		AddMovementInput(ForwardDirection, MovementVector.Y);
+		AddMovementInput(RightDirection, MovementVector.X);
 	}
 }
 
@@ -102,14 +156,32 @@ void AInvestigatorCharacter::Look(const FInputActionValue& Value)
 	}
 }
 
+void AInvestigatorCharacter::UpdateMovementSpeed()
+{
+	if (bIsAiming)
+	{
+		GetCharacterMovement()->MaxWalkSpeed = 160.0f;
+	}
+	else if (bIsSprinting)
+	{
+		GetCharacterMovement()->MaxWalkSpeed = 450.0f;
+	}
+	else
+	{
+		GetCharacterMovement()->MaxWalkSpeed = 250.0f;
+	}
+}
+
 void AInvestigatorCharacter::StartSprint()
 {
-	GetCharacterMovement()->MaxWalkSpeed = 450.0f;
+	bIsSprinting = true;
+	UpdateMovementSpeed();
 }
 
 void AInvestigatorCharacter::StopSprint()
 {
-	GetCharacterMovement()->MaxWalkSpeed = 250.0f;
+	bIsSprinting = false;
+	UpdateMovementSpeed();
 }
 
 void AInvestigatorCharacter::StartCrouch()
@@ -120,6 +192,22 @@ void AInvestigatorCharacter::StartCrouch()
 void AInvestigatorCharacter::StopCrouch()
 {
 	UnCrouch();
+}
+
+void AInvestigatorCharacter::StartAim()
+{
+	bIsAiming = true;
+	bUseControllerRotationYaw = true;
+	GetCharacterMovement()->bOrientRotationToMovement = false;
+	UpdateMovementSpeed();
+}
+
+void AInvestigatorCharacter::StopAim()
+{
+	bIsAiming = false;
+	bUseControllerRotationYaw = false;
+	GetCharacterMovement()->bOrientRotationToMovement = true;
+	UpdateMovementSpeed();
 }
 
 void AInvestigatorCharacter::ToggleLamp()
@@ -134,7 +222,6 @@ void AInvestigatorCharacter::SwitchLightMode()
 
 	if (bIsUVMode)
 	{
-		// Ультрафиолет: узкий луч, слабый фиолетовый свет
 		Flashlight->SetOuterConeAngle(20.0f);
 		Flashlight->SetInnerConeAngle(10.0f);
 		Flashlight->SetIntensity(800.0f);
@@ -142,7 +229,6 @@ void AInvestigatorCharacter::SwitchLightMode()
 	}
 	else
 	{
-		// Белый свет: широкий луч
 		Flashlight->SetOuterConeAngle(38.0f);
 		Flashlight->SetInnerConeAngle(20.0f);
 		Flashlight->SetIntensity(3000.0f);

@@ -5,6 +5,7 @@
 #include "InputActionValue.h"
 #include "InvestigatorCharacter.generated.h"
 
+class USpringArmComponent;
 class UCameraComponent;
 class USpotLightComponent;
 class UInputMappingContext;
@@ -17,19 +18,24 @@ class PROYAVKA_API AInvestigatorCharacter : public ACharacter
 
 public:
 	AInvestigatorCharacter();
+	virtual void Tick(float DeltaTime) override;
 
 protected:
 	virtual void BeginPlay() override;
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
 
-	// Компоненты
+	// Штатив и камера от третьего лица
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
-	UCameraComponent* FirstPersonCamera;
+	USpringArmComponent* CameraBoom;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
+	UCameraComponent* FollowCamera;
+
+	// Ручной фонарь
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
 	USpotLightComponent* Flashlight;
 
-	// Ассеты управления (назначаются в BP_Investigator)
+	// Ассеты управления
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Input")
 	UInputMappingContext* DefaultMappingContext;
 
@@ -44,6 +50,9 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Input")
 	UInputAction* CrouchAction;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Input")
+	UInputAction* AimAction;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Input")
 	UInputAction* ToggleLampAction;
@@ -61,6 +70,8 @@ protected:
 	void StopSprint();
 	void StartCrouch();
 	void StopCrouch();
+	void StartAim();
+	void StopAim();
 	void ToggleLamp();
 	void SwitchLightMode();
 	void TakePhoto();
@@ -68,4 +79,8 @@ protected:
 private:
 	bool bIsLampOn = true;
 	bool bIsUVMode = false;
+	bool bIsAiming = false;
+	bool bIsSprinting = false;
+
+	void UpdateMovementSpeed();
 };
