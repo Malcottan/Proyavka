@@ -1,9 +1,15 @@
-#include "InvestigatorCharacter.h"
+п»ї#include "InvestigatorCharacter.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SpotLightComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Kismet/KismetRenderingLibrary.h"
+#include "Kismet/KismetSystemLibrary.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Kismet/KismetMaterialLibrary.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 
@@ -20,19 +26,27 @@ AInvestigatorCharacter::AInvestigatorCharacter()
 	GetCharacterMovement()->MaxWalkSpeed = 250.0f;
 	GetCharacterMovement()->GetNavAgentPropertiesRef().bCanCrouch = true;
 
-	// Штатив камеры за спиной со смещением вправо через плечо
+	// РЁС‚Р°С‚РёРІ РєР°РјРµСЂС‹ Р·Р° СЃРїРёРЅРѕР№ СЃРѕ СЃРјРµС‰РµРЅРёРµРј РІРїСЂР°РІРѕ С‡РµСЂРµР· РїР»РµС‡Рѕ
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
 	CameraBoom->SetupAttachment(GetCapsuleComponent());
 	CameraBoom->TargetArmLength = 220.0f;
 	CameraBoom->SocketOffset = FVector(0.0f, 45.0f, 65.0f);
 	CameraBoom->bUsePawnControlRotation = true;
 
-	// Камера крепится к концу штатива
+	// РћСЃРЅРѕРІРЅР°СЏ РєР°РјРµСЂР° РёРіСЂРѕРєР°
 	FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
 
-	// Фонарь крепится спереди на уровне груди/правой руки
+	// РљР°РјРµСЂР° РґР»СЏ СЃРЅРёРјРєРѕРІ (СЂРµРЅРґРµСЂРёС‚ РєР°РґСЂ С‚РѕР»СЊРєРѕ РїРѕ РєРѕРјР°РЅРґРµ CaptureScene)
+	PhotoCamera = CreateDefaultSubobject<USceneCaptureComponent2D>(TEXT("PhotoCamera"));
+	PhotoCamera->SetupAttachment(FollowCamera);
+	PhotoCamera->bCaptureEveryFrame = false;
+	PhotoCamera->bCaptureOnMovement = false;
+	PhotoCamera->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+	PhotoCamera->FOVAngle = 70.0f;
+
+	// Р СѓС‡РЅРѕР№ С„РѕРЅР°СЂСЊ
 	Flashlight = CreateDefaultSubobject<USpotLightComponent>(TEXT("Flashlight"));
 	Flashlight->SetupAttachment(GetCapsuleComponent());
 	Flashlight->SetRelativeLocation(FVector(30.0f, 18.0f, 20.0f));
@@ -45,6 +59,8 @@ AInvestigatorCharacter::AInvestigatorCharacter()
 void AInvestigatorCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+
+	CurrentFilmShots = MaxFilmShots;
 
 	if (APlayerController* PlayerController = Cast<APlayerController>(Controller))
 	{
@@ -62,21 +78,34 @@ void AInvestigatorCharacter::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	// 1. Поворот фонаря за камерой по вертикали и горизонтали
+	// 1. РџРѕРІРѕСЂРѕС‚ С„РѕРЅР°СЂСЏ Р·Р° РєР°РјРµСЂРѕР№
 	if (Flashlight && Controller)
 	{
 		FRotator ControlRot = Controller->GetControlRotation();
 		FRotator DeltaRot = (ControlRot - GetActorRotation()).GetNormalized();
 
 		float ClampedPitch = FMath::Clamp(DeltaRot.Pitch, -65.0f, 65.0f);
-		// При прицеливании корпус уже повёрнут за камерой, без прицела даём вращать фонарь на +-85 градусов
 		float ClampedYaw = bIsAiming ? -2.5f : FMath::Clamp(DeltaRot.Yaw, -85.0f, 85.0f);
 
 		FRotator TargetLightRot(ClampedPitch, ClampedYaw, 0.0f);
 		Flashlight->SetRelativeRotation(FMath::RInterpTo(Flashlight->GetRelativeRotation(), TargetLightRot, DeltaTime, 18.0f));
 	}
 
-	// 2. Плавное приближение камеры через плечо при зажатии ПКМ
+	// 2. РџРµСЂРµРґР°С‡Р° РєРѕРѕСЂРґРёРЅР°С‚ Рё СЂРµР¶РёРјР° С„РѕРЅР°СЂСЏ РІ С€РµР№РґРµСЂС‹ РЈР¤-СѓР»РёРє
+	if (Flashlight && FlashlightMPC)
+	{
+		const FVector LightLoc = Flashlight->GetComponentLocation();
+		const FVector LightDir = Flashlight->GetForwardVector();
+		const float HalfConeRad = FMath::DegreesToRadians(Flashlight->OuterConeAngle);
+		const float CosAngle = FMath::Cos(HalfConeRad);
+
+		UKismetMaterialLibrary::SetVectorParameterValue(this, FlashlightMPC, FName("LightLocation"), FLinearColor(LightLoc.X, LightLoc.Y, LightLoc.Z, 1.0f));
+		UKismetMaterialLibrary::SetVectorParameterValue(this, FlashlightMPC, FName("LightDirection"), FLinearColor(LightDir.X, LightDir.Y, LightDir.Z, 0.0f));
+		UKismetMaterialLibrary::SetScalarParameterValue(this, FlashlightMPC, FName("IsUVActive"), (bIsLampOn && bIsUVMode) ? 1.0f : 0.0f);
+		UKismetMaterialLibrary::SetScalarParameterValue(this, FlashlightMPC, FName("ConeCosAngle"), CosAngle);
+	}
+
+	// 3. РџР»Р°РІРЅС‹Р№ Р·СѓРј РєР°РјРµСЂС‹ РїСЂРё СѓРґРµСЂР¶Р°РЅРёРё РџРљРњ
 	if (CameraBoom && FollowCamera)
 	{
 		float TargetArm = bIsAiming ? 115.0f : 220.0f;
@@ -236,10 +265,105 @@ void AInvestigatorCharacter::SwitchLightMode()
 	}
 }
 
+void AInvestigatorCharacter::AddFilmShots(int32 Amount)
+{
+	CurrentFilmShots = FMath::Clamp(CurrentFilmShots + Amount, 0, MaxFilmShots);
+}
+
 void AInvestigatorCharacter::TakePhoto()
 {
+	if (!bInfiniteFilm && CurrentFilmShots <= 0)
+	{
+		if (GEngine)
+		{
+			GEngine->AddOnScreenDebugMessage(-1, 2.0f, FColor::Red, TEXT("РџР»С‘РЅРєР° Р·Р°РєРѕРЅС‡РёР»Р°СЃСЊ! (0 РєР°РґСЂРѕРІ)"));
+		}
+		return;
+	}
+
+	if (!bInfiniteFilm)
+	{
+		CurrentFilmShots = FMath::Max(0, CurrentFilmShots - 1);
+	}
+
+	// РЎРѕР·РґР°С‘Рј С‚РµРєСЃС‚СѓСЂСѓ 4:3 РїРѕРґ СЃРЅРёРјРѕРє Рё Р·Р°С…РІР°С‚С‹РІР°РµРј РєР°РґСЂ
+	UTextureRenderTarget2D* NewPhotoRT = UKismetRenderingLibrary::CreateRenderTarget2D(this, 426, 320, RTF_RGBA8);
+	if (PhotoCamera && NewPhotoRT)
+	{
+		PhotoCamera->TextureTarget = NewPhotoRT;
+		PhotoCamera->CaptureScene();
+	}
+
+	// РџСЂРѕРІРµСЂСЏРµРј РїРѕРїР°РґР°РЅРёРµ СѓР»РёРєРё РІ С†РµРЅС‚СЂ РєР°РґСЂР° РЅР° РґРёСЃС‚Р°РЅС†РёРё РґРѕ 6.5 РјРµС‚СЂРѕРІ
+	bool bFoundClue = false;
+	FName FoundTag = NAME_None;
+
+	if (FollowCamera)
+	{
+		const FVector Start = FollowCamera->GetComponentLocation();
+		const FVector End = Start + (FollowCamera->GetForwardVector() * 650.0f);
+
+		TArray<FHitResult> HitResults;
+		TArray<AActor*> ActorsToIgnore;
+		ActorsToIgnore.Add(this);
+
+		UKismetSystemLibrary::SphereTraceMulti(
+			this,
+			Start,
+			End,
+			45.0f,
+			UEngineTypes::ConvertToTraceType(ECC_Visibility),
+			false,
+			ActorsToIgnore,
+			EDrawDebugTrace::None,
+			HitResults,
+			true
+		);
+
+		for (const FHitResult& Hit : HitResults)
+		{
+			AActor* HitActor = Hit.GetActor();
+			if (!HitActor) continue;
+
+			if (HitActor->ActorHasTag(FName("UVClue")))
+			{
+				if (bIsLampOn && bIsUVMode)
+				{
+					bFoundClue = true;
+					FoundTag = FName("UVClue");
+					break;
+				}
+			}
+			else if (HitActor->ActorHasTag(FName("Clue")))
+			{
+				bFoundClue = true;
+				FoundTag = FName("Clue");
+				break;
+			}
+		}
+	}
+
+	FPhotoRecord NewRecord;
+	NewRecord.Image = NewPhotoRT;
+	NewRecord.bContainsClue = bFoundClue;
+	NewRecord.ClueTag = FoundTag;
+	CapturedPhotos.Add(NewRecord);
+
 	if (GEngine)
 	{
-		GEngine->AddOnScreenDebugMessage(-1, 2.0f, FColor::Cyan, TEXT("Click! Снимок сделан."));
+		FString FilmText = bInfiniteFilm
+			? TEXT("в€ћ")
+			: FString::Printf(TEXT("%d/%d"), CurrentFilmShots, MaxFilmShots);
+
+		if (bFoundClue)
+		{
+			GEngine->AddOnScreenDebugMessage(-1, 3.0f, FColor::Green,
+				FString::Printf(TEXT("Р©С‘Р»Рє! РЈР»РёРєР° (%s) Р·Р°СЃРЅСЏС‚Р°! РљР°РґСЂРѕРІ: %s"), *FoundTag.ToString(), *FilmText));
+		}
+		else
+		{
+			GEngine->AddOnScreenDebugMessage(-1, 2.5f, FColor::Cyan,
+				FString::Printf(TEXT("Р©С‘Р»Рє! РЎРЅРёРјРѕРє СЃРѕС…СЂР°РЅС‘РЅ. РљР°РґСЂРѕРІ: %s"), *FilmText));
+		}
 	}
 }
