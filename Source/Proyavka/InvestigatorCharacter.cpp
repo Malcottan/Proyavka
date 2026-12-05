@@ -12,6 +12,8 @@
 #include "Kismet/KismetMaterialLibrary.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "InteractableInterface.h"
+#include "TimerManager.h"
 
 AInvestigatorCharacter::AInvestigatorCharacter()
 {
@@ -20,6 +22,15 @@ AInvestigatorCharacter::AInvestigatorCharacter()
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationYaw = false;
 	bUseControllerRotationRoll = false;
+
+	// компонент фиолетовой вспышки
+	UVFlashLight = CreateDefaultSubobject<USpotLightComponent>(TEXT("UVFlashLight"));
+	UVFlashLight->SetupAttachment(FollowCamera);
+	UVFlashLight->SetIntensity(0.0f);
+	UVFlashLight->SetLightColor(FLinearColor(0.55f, 0.05f, 1.0f));
+	UVFlashLight->SetOuterConeAngle(42.0f);
+	UVFlashLight->SetInnerConeAngle(24.0f);
+	UVFlashLight->SetAttenuationRadius(1400.0f);
 
 	GetCharacterMovement()->bOrientRotationToMovement = true;
 	GetCharacterMovement()->RotationRate = FRotator(0.0f, 540.0f, 0.0f);
@@ -59,6 +70,11 @@ AInvestigatorCharacter::AInvestigatorCharacter()
 void AInvestigatorCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+
+	if (UVFlashLight && FollowCamera)
+	{
+		UVFlashLight->AttachToComponent(FollowCamera, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+	}
 
 	CurrentFilmShots = MaxFilmShots;
 
@@ -116,6 +132,36 @@ void AInvestigatorCharacter::Tick(float DeltaTime)
 		CameraBoom->SocketOffset = FMath::VInterpTo(CameraBoom->SocketOffset, TargetOffset, DeltaTime, 10.0f);
 		FollowCamera->SetFieldOfView(FMath::FInterpTo(FollowCamera->FieldOfView, TargetFOV, DeltaTime, 10.0f));
 	}
+
+	// расчёт дистанции фокуса и плавный зум, когда включён видоискатель
+	if (bIsInViewfinder && FollowCamera)
+	{
+		FollowCamera->SetFieldOfView(FMath::FInterpTo(FollowCamera->FieldOfView, TargetViewfinderFOV, DeltaTime, 12.0f));
+		CurrentZoomMultiplier = 75.0f / FMath::Max(FollowCamera->FieldOfView, 25.0f);
+
+		const FVector Start = FollowCamera->GetComponentLocation();
+		const FVector End = Start + (FollowCamera->GetForwardVector() * 1500.0f);
+
+		FHitResult Hit;
+		FCollisionQueryParams Params;
+		Params.AddIgnoredActor(this);
+
+		if (GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params))
+		{
+			TargetSurfaceDistance = Hit.Distance;
+		}
+		else
+		{
+			TargetSurfaceDistance = 1500.0f;
+		}
+
+		bIsInFocus = FMath::Abs(FocusDistance - TargetSurfaceDistance) <= 65.0f;
+
+		FollowCamera->PostProcessSettings.bOverride_DepthOfFieldFocalDistance = true;
+		FollowCamera->PostProcessSettings.DepthOfFieldFocalDistance = FocusDistance;
+		FollowCamera->PostProcessSettings.bOverride_DepthOfFieldFstop = true;
+		FollowCamera->PostProcessSettings.DepthOfFieldFstop = 1.4f;
+	}
 }
 
 void AInvestigatorCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -148,6 +194,15 @@ void AInvestigatorCharacter::SetupPlayerInputComponent(UInputComponent* PlayerIn
 			EnhancedInput->BindAction(AimAction, ETriggerEvent::Completed, this, &AInvestigatorCharacter::StopAim);
 		}
 
+		if (CameraZoomAction)
+			EnhancedInput->BindAction(CameraZoomAction, ETriggerEvent::Triggered, this, &AInvestigatorCharacter::HandleCameraZoom);
+
+		if (CameraFocusAction)
+			EnhancedInput->BindAction(CameraFocusAction, ETriggerEvent::Triggered, this, &AInvestigatorCharacter::HandleCameraFocus);
+
+		if (ToggleUVFlashAction)
+			EnhancedInput->BindAction(ToggleUVFlashAction, ETriggerEvent::Started, this, &AInvestigatorCharacter::ToggleUVFlash);
+
 		if (ToggleLampAction)
 			EnhancedInput->BindAction(ToggleLampAction, ETriggerEvent::Started, this, &AInvestigatorCharacter::ToggleLamp);
 
@@ -156,6 +211,9 @@ void AInvestigatorCharacter::SetupPlayerInputComponent(UInputComponent* PlayerIn
 
 		if (TakePhotoAction)
 			EnhancedInput->BindAction(TakePhotoAction, ETriggerEvent::Started, this, &AInvestigatorCharacter::TakePhoto);
+	
+		if (InteractAction)
+			EnhancedInput->BindAction(InteractAction, ETriggerEvent::Started, this, &AInvestigatorCharacter::Interact);
 	}
 }
 
@@ -225,14 +283,27 @@ void AInvestigatorCharacter::StopCrouch()
 
 void AInvestigatorCharacter::StartAim()
 {
-	bIsAiming = true;
-	bUseControllerRotationYaw = true;
-	GetCharacterMovement()->bOrientRotationToMovement = false;
-	UpdateMovementSpeed();
+	if (EquippedItem == EHandItem::Camera)
+	{
+		EnterViewfinder();
+		return;
+	}
+	if (EquippedItem == EHandItem::Flashlight)
+	{
+		bIsAiming = true;
+		bUseControllerRotationYaw = true;
+		GetCharacterMovement()->bOrientRotationToMovement = false;
+		UpdateMovementSpeed();
+	}
 }
 
 void AInvestigatorCharacter::StopAim()
 {
+	if (bIsInViewfinder)
+	{
+		ExitViewfinder();
+		return;
+	}
 	bIsAiming = false;
 	bUseControllerRotationYaw = false;
 	GetCharacterMovement()->bOrientRotationToMovement = true;
@@ -272,6 +343,7 @@ void AInvestigatorCharacter::AddFilmShots(int32 Amount)
 
 void AInvestigatorCharacter::TakePhoto()
 {
+	if (EquippedItem != EHandItem::Camera || !bIsInViewfinder) return;
 	if (!bInfiniteFilm && CurrentFilmShots <= 0)
 	{
 		if (GEngine)
@@ -284,6 +356,24 @@ void AInvestigatorCharacter::TakePhoto()
 	if (!bInfiniteFilm)
 	{
 		CurrentFilmShots = FMath::Max(0, CurrentFilmShots - 1);
+	}
+
+	if (PhotoCamera && FollowCamera)
+	{
+		PhotoCamera->FOVAngle = FollowCamera->FieldOfView;
+		PhotoCamera->PostProcessSettings.bOverride_DepthOfFieldFocalDistance = true;
+		PhotoCamera->PostProcessSettings.DepthOfFieldFocalDistance = FocusDistance;
+		PhotoCamera->PostProcessSettings.bOverride_DepthOfFieldFstop = true;
+		PhotoCamera->PostProcessSettings.DepthOfFieldFstop = 1.4f;
+	}
+
+	if (bUVFlashEnabled && UVFlashLight && FollowCamera)
+	{
+		UVFlashLight->SetIntensity(35000.0f);
+		OnUVFlashPulse(true, FollowCamera->GetComponentLocation(), FollowCamera->GetForwardVector());
+
+		GetWorldTimerManager().ClearTimer(UVFlashTimerHandle);
+		GetWorldTimerManager().SetTimer(UVFlashTimerHandle, this, &AInvestigatorCharacter::EndUVFlashPulse, 0.14f, false);
 	}
 
 	// Создаём текстуру 4:3 под снимок и захватываем кадр
@@ -323,11 +413,12 @@ void AInvestigatorCharacter::TakePhoto()
 		for (const FHitResult& Hit : HitResults)
 		{
 			AActor* HitActor = Hit.GetActor();
-			if (!HitActor) continue;
+			if (!HitActor || !bIsInFocus) continue;
 
 			if (HitActor->ActorHasTag(FName("UVClue")))
 			{
-				if (bIsLampOn && bIsUVMode)
+				const bool bHasUVLight = (bIsLampOn && bIsUVMode) || bUVFlashEnabled;
+				if (bHasUVLight)
 				{
 					bFoundClue = true;
 					FoundTag = FName("UVClue");
@@ -366,4 +457,120 @@ void AInvestigatorCharacter::TakePhoto()
 				FString::Printf(TEXT("Щёлк! Снимок сохранён. Кадров: %s"), *FilmText));
 		}
 	}
+}
+
+void AInvestigatorCharacter::MarkPhotoDeveloped(int32 PhotoIndex)
+{
+	if (CapturedPhotos.IsValidIndex(PhotoIndex))
+	{
+		CapturedPhotos[PhotoIndex].bIsDeveloped = true;
+	}
+}
+
+void AInvestigatorCharacter::Interact()
+{
+	if (bIsInViewfinder) return;
+	if (!FollowCamera) return;
+
+	const FVector Start = FollowCamera->GetComponentLocation();
+	const FVector End = Start + (FollowCamera->GetForwardVector() * InteractRange);
+
+	FHitResult HitResult;
+	TArray<AActor*> ActorsToIgnore;
+	ActorsToIgnore.Add(this);
+
+	bool bHit = UKismetSystemLibrary::SphereTraceSingle(
+		this,
+		Start,
+		End,
+		22.0f,
+		UEngineTypes::ConvertToTraceType(ECC_Visibility),
+		false,
+		ActorsToIgnore,
+		EDrawDebugTrace::None,
+		HitResult,
+		true
+	);
+
+	if (bHit && HitResult.GetActor())
+	{
+		AActor* HitActor = HitResult.GetActor();
+		if (HitActor->GetClass()->ImplementsInterface(UInteractableInterface::StaticClass()))
+		{
+			IInteractableInterface::Execute_OnInteract(HitActor, this);
+		}
+	}
+}
+void AInvestigatorCharacter::EquipItem(EHandItem NewItem)
+{
+	if (bIsInViewfinder)
+	{
+		ExitViewfinder();
+	}
+
+	EquippedItem = NewItem;
+	OnEquippedItemChanged(NewItem);
+}
+
+void AInvestigatorCharacter::EnterViewfinder()
+{
+	if (bIsInViewfinder) return;
+	bIsInViewfinder = true;
+	TargetViewfinderFOV = 75.0f;
+
+	if (GetMesh())
+	{
+		GetMesh()->SetOwnerNoSee(true);
+	}
+
+	OnViewfinderStateChanged(true);
+}
+
+void AInvestigatorCharacter::ExitViewfinder()
+{
+	if (!bIsInViewfinder) return;
+	bIsInViewfinder = false;
+
+	if (GetMesh())
+	{
+		GetMesh()->SetOwnerNoSee(false);
+	}
+
+	if (FollowCamera)
+	{
+		FollowCamera->SetFieldOfView(90.0f);
+		FollowCamera->PostProcessSettings.bOverride_DepthOfFieldFocalDistance = false;
+		FollowCamera->PostProcessSettings.bOverride_DepthOfFieldFstop = false;
+	}
+
+	OnViewfinderStateChanged(false);
+}
+
+void AInvestigatorCharacter::HandleCameraZoom(const FInputActionValue& Value)
+{
+	if (!bIsInViewfinder) return;
+	const float Axis = Value.Get<float>();
+	TargetViewfinderFOV = FMath::Clamp(TargetViewfinderFOV - (Axis * 6.0f), 25.0f, 75.0f);
+}
+
+void AInvestigatorCharacter::HandleCameraFocus(const FInputActionValue& Value)
+{
+	if (!bIsInViewfinder) return;
+	const float Axis = Value.Get<float>();
+	FocusDistance = FMath::Clamp(FocusDistance + (Axis * 220.0f * GetWorld()->GetDeltaSeconds()), 50.0f, 1500.0f);
+}
+
+void AInvestigatorCharacter::ToggleUVFlash()
+{
+	if (!bIsInViewfinder) return;
+	bUVFlashEnabled = !bUVFlashEnabled;
+}
+
+void AInvestigatorCharacter::EndUVFlashPulse()
+{
+	if (UVFlashLight)
+	{
+		UVFlashLight->SetIntensity(0.0f);
+	}
+	OnUVFlashPulse(false, FVector::ZeroVector, FVector::ForwardVector);
 }

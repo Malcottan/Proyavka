@@ -14,6 +14,14 @@ class UMaterialParameterCollection;
 class UInputMappingContext;
 class UInputAction;
 
+UENUM(BlueprintType)
+enum class EHandItem : uint8
+{
+	None		UMETA(DisplayName = "Пустые руки"),
+	Flashlight	UMETA(DisplayName = "УФ-фонарь"),
+	Camera		UMETA(DisplayName = "Фотоаппарат")
+};
+
 USTRUCT(BlueprintType)
 struct FPhotoRecord
 {
@@ -27,6 +35,9 @@ struct FPhotoRecord
 
 	UPROPERTY(BlueprintReadOnly, Category = "Photo")
 	FName ClueTag = NAME_None;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Photo")
+	bool bIsDeveloped = false;
 };
 
 UCLASS()
@@ -38,13 +49,71 @@ public:
 	AInvestigatorCharacter();
 	virtual void Tick(float DeltaTime) override;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
+	EHandItem EquippedItem = EHandItem::Flashlight;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera|Viewfinder")
+	bool bIsInViewfinder = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera|Viewfinder")
+	bool bIsInFocus = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera|Viewfinder")
+	float CurrentZoomMultiplier = 1.0f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera|Viewfinder")
+	float FocusDistance = 200.0f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera|Viewfinder")
+	float TargetSurfaceDistance = 200.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|Viewfinder")
+	bool bUVFlashEnabled = true;
+
+	UFUNCTION(BlueprintCallable, Category = "Equipment")
+	void EquipItem(EHandItem NewItem);
+
+	UFUNCTION(BlueprintImplementableEvent, Category = "Equipment")
+	void OnEquippedItemChanged(EHandItem NewItem);
+
+	UFUNCTION(BlueprintImplementableEvent, Category = "Camera|Viewfinder")
+	void OnViewfinderStateChanged(bool bActive);
+
+	UFUNCTION(BlueprintImplementableEvent, Category = "Camera|Viewfinder")
+	void OnUVFlashPulse(bool bActive, FVector FlashLocation, FVector FlashDirection);
+
 	// Пополнение плёнки при подборе кассет на уровне
 	UFUNCTION(BlueprintCallable, Category = "Camera|Film")
 	void AddFilmShots(int32 Amount);
 
+	UFUNCTION(BlueprintCallable, Category = "Camera|Film")
+	void MarkPhotoDeveloped(int32 PhotoIndex);
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera|Viewfinder")
+	class USpotLightComponent* UVFlashLight;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Input")
+	UInputAction* CameraZoomAction;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Input")
+	UInputAction* CameraFocusAction;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Input")
+	UInputAction* ToggleUVFlashAction;
+
+	float TargetViewfinderFOV = 75.0f;
+	FTimerHandle UVFlashTimerHandle;
+
+	void EnterViewfinder();
+	void ExitViewfinder();
+	void HandleCameraZoom(const struct FInputActionValue& Value);
+	void HandleCameraFocus(const struct FInputActionValue& Value);
+	void ToggleUVFlash();
+	void EndUVFlashPulse();
 
 	// Штатив и камера от третьего лица
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
@@ -104,6 +173,14 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Input")
 	UInputAction* TakePhotoAction;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Input")
+	UInputAction* InteractAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interaction")
+	float InteractRange = 480.0f;
+
+	void Interact();
 
 	// Обработчики действий
 	void Move(const FInputActionValue& Value);
