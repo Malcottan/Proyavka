@@ -11,11 +11,14 @@
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "ExitDoor.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "InteractionPromptWidget.h"
 #include "InteractableInterface.h"
+#include "Kismet/GameplayStatics.h"
+#include "LevelCompleteWidget.h"
 #include "MainHUDWidget.h"
 #include "Kismet/KismetMaterialLibrary.h"
 #include "Kismet/KismetRenderingLibrary.h"
@@ -163,7 +166,18 @@ void AInvestigatorCharacter::Tick(float DeltaTime)
 
 		if (UVFlashLight)
 		{
-			UVFlashLight->SetIntensity(bFocusAssist ? 120.0f : 0.0f);
+			if (bFocusAssist)
+			{
+				// Узкий тусклый луч-туннель по центру видоискателя.
+				UVFlashLight->SetIntensity(UVFocusAssistIntensity);
+				UVFlashLight->SetInnerConeAngle(6.0f);
+				UVFlashLight->SetOuterConeAngle(UVFocusAssistOuterCone);
+				UVFlashLight->SetAttenuationRadius(UVFocusAssistRadius);
+			}
+			else
+			{
+				UVFlashLight->SetIntensity(0.0f);
+			}
 		}
 
 		if (MPC_Flashlight)
@@ -175,7 +189,7 @@ void AInvestigatorCharacter::Tick(float DeltaTime)
 					UVFlashLight->GetComponentLocation(),
 					UVFlashLight->GetForwardVector(),
 					1.0f,
-					UVFlashLight->OuterConeAngle);
+					UVFocusAssistOuterCone);
 			}
 			else if (Flashlight)
 			{
@@ -582,8 +596,11 @@ void AInvestigatorCharacter::AdvancePhotoPulse()
 	switch (UVFlashPulseStep)
 	{
 	case 0:
-		// Шаг 0: короткий пред-импульс.
+		// Шаг 0: короткий пред-импульс. Конус раскрываем на широкий угол вспышки.
 		UVFlashPulseStep = 1;
+		UVFlashLight->SetInnerConeAngle(22.0f);
+		UVFlashLight->SetOuterConeAngle(UVFlashOuterCone);
+		UVFlashLight->SetAttenuationRadius(UVFlashRadius);
 		UVFlashLight->SetIntensity(UVFlashIntensity * 0.5f);
 		GetWorldTimerManager().SetTimer(PhotoSequenceTimerHandle, this, &AInvestigatorCharacter::AdvancePhotoPulse, PulseDuration, false);
 		break;
@@ -612,12 +629,15 @@ void AInvestigatorCharacter::AdvancePhotoPulse()
 	case 4:
 		// Шаг 2: полная вспышка, проявление УФ-улик и сам кадр.
 		UVFlashPulseStep = 5;
+		UVFlashLight->SetInnerConeAngle(22.0f);
+		UVFlashLight->SetOuterConeAngle(UVFlashOuterCone);
+		UVFlashLight->SetAttenuationRadius(UVFlashRadius);
 		UVFlashLight->SetIntensity(UVFlashIntensity);
 		WriteFlashlightMPC(
 			UVFlashLight->GetComponentLocation(),
 			UVFlashLight->GetForwardVector(),
 			1.0f,
-			UVFlashLight->OuterConeAngle);
+			UVFlashOuterCone);
 		OnUVFlashPulse(true, UVFlashLight->GetComponentLocation(), UVFlashLight->GetForwardVector());
 
 		CaptureFrame();
@@ -634,7 +654,7 @@ void AInvestigatorCharacter::AdvancePhotoPulse()
 			UVFlashLight->GetComponentLocation(),
 			UVFlashLight->GetForwardVector(),
 			0.0f,
-			UVFlashLight->OuterConeAngle);
+			UVFlashOuterCone);
 		OnUVFlashPulse(false, UVFlashLight->GetComponentLocation(), UVFlashLight->GetForwardVector());
 		bUVFlashPulseActive = false;
 		bIsTakingPhoto = false;
@@ -792,8 +812,70 @@ void AInvestigatorCharacter::MarkPhotoDeveloped(int32 PhotoIndex)
 
 	if (DiscoveredClueIDs.Num() >= TotalCluesOnLevel)
 	{
+		// Все улики собраны: открываем выходные двери уровня.
+		TArray<AActor*> ExitDoorActors;
+		UGameplayStatics::GetAllActorsOfClass(this, AExitDoor::StaticClass(), ExitDoorActors);
+		for (AActor* DoorActor : ExitDoorActors)
+		{
+			if (AExitDoor* ExitDoor = Cast<AExitDoor>(DoorActor))
+			{
+				ExitDoor->UnlockDoor();
+			}
+		}
+
+		// HUD показывает, что выход открыт.
+		if (MainHUDWidget)
+		{
+			MainHUDWidget->SetAllCluesFoundMessage();
+		}
+
 		OnAllCluesFound();
 	}
+}
+
+void AInvestigatorCharacter::CompleteInvestigation()
+{
+	if (LevelCompleteWidget)
+	{
+		return;
+	}
+
+	if (!LevelCompleteWidgetClass)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("AInvestigatorCharacter: LevelCompleteWidgetClass не задан в Class Defaults (BP_Investigator)"));
+		return;
+	}
+
+	APlayerController* PC = Cast<APlayerController>(Controller);
+	if (!PC)
+	{
+		return;
+	}
+
+	LevelCompleteWidget = CreateWidget<ULevelCompleteWidget>(PC, LevelCompleteWidgetClass);
+	if (!LevelCompleteWidget)
+	{
+		return;
+	}
+
+	LevelCompleteWidget->AddToViewport(50);
+
+	if (MainHUDWidget)
+	{
+		MainHUDWidget->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	if (InteractionPromptWidget)
+	{
+		InteractionPromptWidget->SetVisibility(ESlateVisibility::Collapsed);
+	}
+
+	PC->SetShowMouseCursor(true);
+	PC->SetIgnoreLookInput(true);
+
+	FInputModeUIOnly InputMode;
+	InputMode.SetWidgetToFocus(LevelCompleteWidget->TakeWidget());
+	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+	PC->SetInputMode(InputMode);
 }
 
 void AInvestigatorCharacter::Interact()

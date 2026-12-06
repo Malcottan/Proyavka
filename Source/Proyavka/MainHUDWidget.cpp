@@ -2,6 +2,7 @@
 
 #include "Components/TextBlock.h"
 #include "InvestigatorCharacter.h"
+#include "Styling/SlateColor.h"
 
 AInvestigatorCharacter* UMainHUDWidget::GetInvestigator() const
 {
@@ -76,4 +77,13 @@ void UMainHUDWidget::RefreshCluesProgress()
 	}
 
 	HandleClueProgressUpdated(Found, Total);
+}
+
+void UMainHUDWidget::SetAllCluesFoundMessage()
+{
+	if (Txt_CluesProgress)
+	{
+		Txt_CluesProgress->SetText(FText::FromString(TEXT("ВСЕ УЛИКИ СОБРАНЫ — ВЫХОД ОТКРЫТ")));
+		Txt_CluesProgress->SetColorAndOpacity(FSlateColor(FLinearColor(0.25f, 1.0f, 0.35f, 1.0f)));
+	}
 }

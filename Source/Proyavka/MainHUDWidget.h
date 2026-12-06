@@ -20,6 +20,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "HUD")
 	void RefreshCluesProgress();
 
+	// Все улики собраны: зелёная надпись про открытый выход.
+	UFUNCTION(BlueprintCallable, Category = "HUD")
+	void SetAllCluesFoundMessage();
+
 protected:
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;

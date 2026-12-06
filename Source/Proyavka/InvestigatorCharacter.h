@@ -17,6 +17,7 @@ class UInputAction;
 class UUserWidget;
 class UInteractionPromptWidget;
 class UMainHUDWidget;
+class ULevelCompleteWidget;
 
 UENUM(BlueprintType)
 enum class EHandItem : uint8
@@ -86,6 +87,23 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|Viewfinder")
 	float UVFlashIntensity = 1800.0f;
 
+	// Узкая «туннельная» подсветка автофокуса: тусклая, чтобы не слепить в темноте.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|Viewfinder")
+	float UVFocusAssistIntensity = 18.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|Viewfinder")
+	float UVFocusAssistOuterCone = 14.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|Viewfinder")
+	float UVFocusAssistRadius = 500.0f;
+
+	// Широкий угол самой вспышки при съёмке.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|Viewfinder")
+	float UVFlashOuterCone = 45.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|Viewfinder")
+	float UVFlashRadius = 1400.0f;
+
 	// Высота глаз: на этот уровень поднимается камера в видоискателе.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|Viewfinder")
 	float ViewfinderEyeHeightOffset = 68.0f;
@@ -109,6 +127,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UI")
 	TSubclassOf<UUserWidget> MainHUDWidgetClass;
 
+	// Экран завершения расследования.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UI")
+	TSubclassOf<UUserWidget> LevelCompleteWidgetClass;
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Flashlight|MPC")
 	UMaterialParameterCollection* MPC_Flashlight = nullptr;
 
@@ -123,6 +145,9 @@ public:
 
 	UPROPERTY(BlueprintReadOnly, Transient, Category = "UI")
 	UMainHUDWidget* MainHUDWidget = nullptr;
+
+	UPROPERTY(BlueprintReadOnly, Transient, Category = "UI")
+	ULevelCompleteWidget* LevelCompleteWidget = nullptr;
 
 	// ---------------- Прогресс улик ----------------
 
@@ -160,6 +185,10 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "UI")
 	void CloseInventory();
+
+	// Финал расследования: показать экран завершения уровня.
+	UFUNCTION(BlueprintCallable, Category = "Investigation")
+	void CompleteInvestigation();
 
 	// Пополнение плёнки при подборе кассет на уровне
 	UFUNCTION(BlueprintCallable, Category = "Camera|Film")
